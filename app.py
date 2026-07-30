@@ -10,6 +10,32 @@ from src.pipeline import run_pipeline_to_html
 # paths (absolute, so the app works regardless of the process's working directory)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+EXAMPLES_DIR = os.path.join(STATIC_DIR, "examples")
+
+# Featured example merges. Single source of truth: the generator (scripts/gen_examples.py)
+# writes static/examples/<slug>.html for each entry, and GET / links to them. These pages
+# are pre-rendered and committed so the demo is instant and spends no DeepL quota at runtime.
+EXAMPLES = [
+    {
+        "slug": "croissant-fr-de",
+        "title": "Croissant (FR + DE)",
+        "url1": "https://fr.wikipedia.org/wiki/Croissant_(viennoiserie)",
+        "url2": "https://de.wikipedia.org/wiki/Croissant",
+    },
+    {
+        "slug": "axolotl-es-en",
+        "title": "Axolotl (ES + EN)",
+        "url1": "https://es.wikipedia.org/wiki/Ambystoma_mexicanum",
+        "url2": "https://en.wikipedia.org/wiki/Axolotl",
+    },
+    {
+        "slug": "yeast-pl-ar",
+        "title": "Saccharomyces cerevisiae (PL + AR)",
+        "url1": "https://pl.wikipedia.org/wiki/Saccharomyces_cerevisiae",
+        # Arabic title percent-encoded to keep this source file ASCII-safe
+        "url2": "https://ar.wikipedia.org/wiki/%D8%B3%D9%83%D9%8A%D8%B1%D8%A7%D8%A1_%D8%AC%D8%B9%D9%88%D9%8A%D8%A9",
+    },
+]
 
 app = FastAPI(title="WikiMerge")
 
@@ -44,7 +70,7 @@ FORM_PAGE = """<!doctype html>
                placeholder="Merged Article"></label></p>
       <p><button type="submit">Merge</button></p>
     </form>
-    <!-- Phase 2.5: example buttons linking to pre-rendered /static/examples/*.html go here -->
+    <!--EXAMPLES-->
   </main>
 </body>
 </html>
@@ -74,9 +100,25 @@ def _error_page(message):
 """ % safe
 
 
+# build the "example merges" section injected into the form page
+def _examples_html():
+    if not EXAMPLES:
+        return ""
+    items = "\n".join(
+        '        <li><a href="/static/examples/%s.html">%s</a></li>'
+        % (html.escape(e["slug"]), html.escape(e["title"]))
+        for e in EXAMPLES
+    )
+    return (
+        '    <h2>Example merges</h2>\n'
+        '    <p>Pre-rendered and instant &mdash; no waiting, no API calls:</p>\n'
+        '    <ul>\n' + items + '\n    </ul>'
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return FORM_PAGE
+    return FORM_PAGE.replace("<!--EXAMPLES-->", _examples_html())
 
 
 @app.post("/merge", response_class=HTMLResponse)

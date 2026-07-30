@@ -254,6 +254,35 @@ def test_translate_article_chunks_paragraphs_to_deepl_batch_limit(monkeypatch):
     assert sum(size for size in batch_sizes if size > 1) == 120 # every paragraph was sent exactly once
     assert translations == ["EN:p" + str(i) for i in range(120)] # order is preserved across chunk boundaries
 
+def test_translate_article_translates_list_blocks_and_attached_lists(monkeypatch):
+    # list items (standalone and attached to a colon-intro paragraph) must be translated,
+    # and the block structure (kind/ordered/items) preserved
+    def fake_batch(self, texts, *args, **kwargs): # prefix each text so we can see it was translated
+        return ["EN:" + t for t in texts]
+    monkeypatch.setattr(translate.DeepLTranslator, "translate_batch", fake_batch)
+
+    translator = translate.DeepLTranslator()
+    article = {
+        "Receta": [
+            {"kind": "para", "heading": None, "text": "Los ingredientes son:",
+             "list": {"ordered": False, "items": ["harina", "agua"]}},
+            {"kind": "list", "heading": None, "ordered": True, "items": ["paso uno", "paso dos"]},
+        ]
+    }
+    result = translate.translate_article(article, "es", translator)
+    recs = result["EN:Receta"]
+
+    # the paragraph and its attached list
+    assert recs[0]["kind"] == "para"
+    assert recs[0]["translated"] == "EN:Los ingredientes son:"
+    assert recs[0]["list"] == {"ordered": False, "items": ["EN:harina", "EN:agua"]}
+
+    # the standalone ordered list
+    assert recs[1]["kind"] == "list"
+    assert recs[1]["ordered"] is True
+    assert recs[1]["items"] == ["EN:paso uno", "EN:paso dos"]
+
+
 def test_translate_article_saves_cache_even_when_a_batch_fails(monkeypatch):
     saves = [] # records each save_cache call
     monkeypatch.setattr(translate.DeepLTranslator, "save_cache", lambda self: saves.append(1))

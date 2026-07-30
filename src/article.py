@@ -1,6 +1,71 @@
 # imports
+import re
 import wikipediaapi
 from urllib.parse import urlparse, unquote
+from bs4 import BeautifulSoup
+
+# --- HTML block parsing -------------------------------------------------------
+# Wikipedia's HTML extract renders prose as <p> and lists as <ul>/<ol>/<dl>. We turn a
+# section's HTML into an ordered list of "blocks", each either a paragraph or a list, so
+# lists survive as real lists downstream instead of collapsing into run-on text.
+
+# strip citation/edit cruft out of a node in place, then return its normalised plain text.
+# Reference superscripts ([1], [réf. souhaitée]) and edit links are removed; genuine
+# superscripts (e.g. exponents in "km2") are kept.
+def _clean_text(node):
+    for sup in node.find_all("sup"):
+        cls = " ".join(sup.get("class") or [])
+        txt = sup.get_text(strip=True)
+        if "reference" in cls or "need_ref" in cls or (txt.startswith("[") and txt.endswith("]")):
+            sup.decompose()
+    for style in node.find_all("style"):
+        style.decompose()
+    for ed in node.select("span.mw-editsection"):
+        ed.decompose()
+    # collapse all runs of whitespace to single spaces
+    text = " ".join(node.get_text(" ", strip=True).split())
+    # a removed inline ref can leave a stray space before punctuation ("word [1]." -> "word .");
+    # tidy spaces before closing punctuation and just inside brackets
+    text = re.sub(r"\s+([.,;:!?%)\]])", r"\1", text)
+    text = re.sub(r"([(\[])\s+", r"\1", text)
+    return text
+
+# pull the non-empty items out of a <ul>/<ol>/<dl> (direct children only)
+def _list_items(el):
+    tag = "dd" if el.name == "dl" else "li"
+    names = ["dt", "dd"] if el.name == "dl" else ["li"]
+    items = []
+    for it in el.find_all(names, recursive=False):
+        t = _clean_text(it)
+        if t:
+            items.append(t)
+    return items
+
+# parse_blocks(html) -> list[dict]
+# Each block is {"kind": "para", "text": ...} or {"kind": "list", "ordered": bool, "items": [...]}.
+# A list that directly follows a paragraph ending in ":" is ATTACHED to that paragraph
+# (as para["list"]) so an introduced list stays with its intro through the pipeline.
+def parse_blocks(html):
+    soup = BeautifulSoup(html or "", "html.parser")
+    blocks = []
+    for el in soup.find_all(["p", "ul", "ol", "dl"], recursive=False):
+        if el.name == "p":
+            text = _clean_text(el)
+            if text:
+                blocks.append({"kind": "para", "text": text})
+        else:  # ul / ol / dl
+            items = _list_items(el)
+            if not items:
+                continue
+            ordered = (el.name == "ol")
+            prev = blocks[-1] if blocks else None
+            # attach to a preceding colon-introduced paragraph, else stand alone
+            if (prev and prev.get("kind") == "para" and not prev.get("list")
+                    and prev["text"].rstrip().endswith(":")):
+                prev["list"] = {"ordered": ordered, "items": items}
+            else:
+                blocks.append({"kind": "list", "ordered": ordered, "items": items})
+    return blocks
 
 # function: url_check(url: str) -> None
 def url_check(url):
@@ -64,56 +129,48 @@ def url_to_lang(url):
 
 # function: get_article(lang: str, title: str) -> dict[str, list[dict]]  (each dict: {"heading", "text"})
 def get_article(lang, title):
-    # instantiate wikipedia api
+    # instantiate wikipedia api (HTML extract so lists/paragraphs keep their structure)
     wiki = wikipediaapi.Wikipedia(user_agent="Wikimerge/0.1 (https://github.com/cramroc/wikimerge)",
                                   language=lang,
-                                  extract_format=wikipediaapi.ExtractFormat.WIKI)
-    
+                                  extract_format=wikipediaapi.ExtractFormat.HTML)
+
     # define page & make sure it exists
     title = title.strip()
     page = wiki.page(title)
     if not page.exists():
         raise ValueError("Article not found: " + title)
-    
-    # helper function: split_paragraphs(text: str) -> list[str]
-    def split_paragraphs(text):
-        # split text by blank lines into blocks
-        blocks = text.split("\n\n")
-        # clean up each block and store in paragraphs list
-        paragraphs = []
-        for b in blocks:
-            b = b.strip()
-            if b:
-                paragraphs.append(b.replace("\n", " "))
-        # return list of clean paragraphs
-        return paragraphs
 
-    # helper function: collect_paragraphs(section, heading=None) -> list[dict]
-    # Gather a section's own paragraphs AND all its subsections' (flattened, in reading order).
-    # Each paragraph is tagged with the subsection heading it came from (None for the section's own prose).
+    # helper function: collect_blocks(section, heading=None) -> list[dict]
+    # Gather a section's own blocks (paragraphs/lists) AND all its subsections' (flattened, in reading order).
+    # Each block is tagged with the subsection heading it came from (None for the section's own prose).
     # The headings can still be shown as a label later, even though the subsections themselves are flattened away
-    def collect_paragraphs(section, heading=None):
-        # this section's own prose first, tagged with the heading it's nested under (if any)
-        paragraphs = [{"heading": heading, "text": p} for p in split_paragraphs(section.text)]
-        # then recurse into each subsection (any depth), tagging its prose with ITS OWN title (deepest subsection wins if nested further, which is the most specific label)
+    def collect_blocks(section, heading=None):
+        # this section's own blocks first, tagged with the heading it's nested under (if any)
+        blocks = parse_blocks(section.text)
+        for b in blocks:
+            b["heading"] = heading
+        # then recurse into each subsection (any depth), tagging its blocks with ITS OWN title (deepest subsection wins if nested further, which is the most specific label)
         for sub in section.sections:
-            paragraphs.extend(collect_paragraphs(sub, heading=sub.title))
-        return paragraphs
+            blocks.extend(collect_blocks(sub, heading=sub.title))
+        return blocks
 
     # build result dictionary
     ## initiate dict
     out = {}
     ## introduction (no subsections to tag, so no headings)
-    lead_text = [{"heading": None, "text": p} for p in split_paragraphs(page.summary)]
-    if lead_text:
-        out["Lead"] = lead_text
-    ## sections (each top-level section flattens in all of its subsection prose, each paragraph tagged with the subsection it came from, if any)
+    lead_blocks = parse_blocks(page.summary)
+    for b in lead_blocks:
+        b["heading"] = None
+    if lead_blocks:
+        out["Lead"] = lead_blocks
+    ## sections (each top-level section flattens in all of its subsection blocks, each tagged with the subsection it came from, if any)
     for s in page.sections:
-        section_text = collect_paragraphs(s)
-        if section_text:
-            out[s.title] = section_text
+        section_blocks = collect_blocks(s)
+        if section_blocks:
+            out[s.title] = section_blocks
 
-    # return result dictionary: section title -> list of {"heading", "text"} records
+    # return result dictionary: section title -> list of block records
+    # (para: {"kind","heading","text",[list]}; list: {"kind","heading","ordered","items"})
     return out
 
 # test

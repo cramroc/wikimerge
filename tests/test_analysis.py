@@ -92,6 +92,26 @@ def test_mixed_section_splits_matches_from_uniques(monkeypatch):
     assert result["unique_a1"] == [list1[1]] # the second paragraph in a1 is unique to a1
     assert result["unique_a2"] == [list2[1]] # the second paragraph in a2 is unique to a2
 
+# -- list blocks are segregated, never NLI-compared -------------------------------
+
+def test_list_blocks_go_to_unique_and_are_never_paired(monkeypatch):
+    # a list block is not a claim: it must skip the embedding/NLI pairing and land in
+    # unique for its own edition, while the prose paragraphs still pair as normal
+    calls = []
+    monkeypatch.setattr(analysis.nli, "classify_bidirectional",
+                        lambda a, b: calls.append((a, b)) or "entailment")
+    list1 = [
+        {"kind": "para", "translated": "Same text", "lang": "ES"},
+        {"kind": "list", "ordered": False, "items": ["x", "y"], "lang": "ES"},  # note: no "translated"
+    ]
+    list2 = [{"kind": "para", "translated": "Same text", "lang": "FR"}]
+    result = analysis._analyse_section(list1, list2)
+    assert len(result["agree"]) == 1          # the paragraphs still pair
+    assert result["unique_a1"] == [list1[1]]  # the list block is unique to a1
+    assert result["unique_a2"] == []
+    assert len(calls) == 1                     # NLI ran once, for the paragraph pair only
+
+
 # -- analyze_articles (wires pair_sections + _analyse_section together) -----------
 
 def test_analyze_articles_keys_output_by_section_title(monkeypatch):

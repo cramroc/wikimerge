@@ -230,36 +230,71 @@ def translate_article(article_dict, src_lang, translator):
         # prepare output with translated section keys (from section_map, so keys match the append loop below)
         out = {translated: [] for translated in section_map.values()}
 
-        # build flat list (each paragraph also carries the subsection heading it came from, if any, per article.py's collect_paragraphs)
-        flat_list = [] # {"section": "...", "idx": ..., "text": "...", "heading": "..." or None}
-        for section, paragraphs in article_dict.items():
-            for i, p in enumerate(paragraphs):
-                flat_list.append({
-                    "section": section,
-                    "idx": i,
-                    "text": ("" if p["text"] is None else str(p["text"])),
-                    "heading": p.get("heading")
-                })
-
-        # translate subsection headings too (deduplicated), so flattened paragraphs can still be labeled with the (translated) heading they came from
-        unique_headings = sorted({item["heading"] for item in flat_list if item["heading"]})
+        # translate subsection headings (deduplicated) across every block, so flattened
+        # blocks can still be labeled with the (translated) heading they came from
+        unique_headings = sorted({
+            b["heading"]
+            for blocks in article_dict.values() for b in blocks
+            if b.get("heading")
+        })
         heading_map = dict(zip(unique_headings, _translate_in_batches(unique_headings, src_lang, translator)))
 
-        # translate every paragraph in one chunked pass
-        # (_translate_in_batches preserves input order, so a single zip back onto flat_list is safe even across chunk boundaries)
-        translated_texts = _translate_in_batches([item["text"] for item in flat_list], src_lang, translator)
-        for item, translated in zip(flat_list, translated_texts):
-            record = {
-                "lang": src_lang.upper(), # source language code
-                "original": item["text"], # original text
-                "translated": translated, # translated text
-                "idx": item["idx"], # original index in section
-                "heading": heading_map.get(item["heading"]) if item["heading"] else None # (translated) subsection heading, if any
-            }
-            # append to correct section (need to use section map to get translated section name!)
-            out[section_map[item["section"]]].append(record)
+        # build the output records (paragraphs and lists), collecting every string that needs
+        # translating into one flat list plus a parallel "apply" fn that writes each translation
+        # back into place. Lists (attached to a paragraph or standalone) keep their items.
+        body_texts = [] # every string to translate, in order
+        apply_fns = []  # apply_fns[k](translated) writes the k-th translation into its record
 
-        # return translated article as dict[str, list[{"lang", "original", "translated", "idx", "heading"}]]
+        def _slot(text, setter):
+            # queue `text` for translation; `setter(translated)` places the result
+            body_texts.append("" if text is None else str(text))
+            apply_fns.append(setter)
+
+        for section, blocks in article_dict.items():
+            target = section_map[section]
+            for i, block in enumerate(blocks):
+                heading = block.get("heading") # original; resolved to translated below
+                if block.get("kind") == "list":
+                    rec = {
+                        "kind": "list",
+                        "lang": src_lang.upper(),
+                        "ordered": bool(block.get("ordered")),
+                        "items": list(block.get("items", [])), # overwritten with translations
+                        "idx": i,
+                        "heading": heading,
+                    }
+                    for k in range(len(rec["items"])):
+                        _slot(rec["items"][k], lambda t, r=rec, k=k: r["items"].__setitem__(k, t))
+                else: # paragraph ("para", or a legacy record with no "kind")
+                    rec = {
+                        "kind": "para",
+                        "lang": src_lang.upper(),
+                        "original": "" if block.get("text") is None else str(block.get("text")),
+                        "translated": "", # filled below
+                        "idx": i,
+                        "heading": heading,
+                    }
+                    _slot(block.get("text"), lambda t, r=rec: r.__setitem__("translated", t))
+                    attached = block.get("list") # a colon-introduced list riding on this paragraph
+                    if attached:
+                        rec["list"] = {"ordered": bool(attached.get("ordered")), "items": list(attached.get("items", []))}
+                        for k in range(len(rec["list"]["items"])):
+                            _slot(rec["list"]["items"][k], lambda t, r=rec, k=k: r["list"]["items"].__setitem__(k, t))
+                out[target].append(rec)
+
+        # translate every body string in one chunked pass (order preserved across chunks),
+        # write each translation back, then resolve headings to their translated form
+        translated_body = _translate_in_batches(body_texts, src_lang, translator)
+        for apply_fn, translated in zip(apply_fns, translated_body):
+            apply_fn(translated)
+        for records in out.values():
+            for rec in records:
+                h = rec.get("heading")
+                rec["heading"] = heading_map.get(h) if h else None
+
+        # return translated article: section -> list of block records
+        # (para: {"kind","lang","original","translated","idx","heading",[list]};
+        #  list: {"kind","lang","ordered","items","idx","heading"})
         return out
     finally:
         # persist cache so future runs can reuse these translations

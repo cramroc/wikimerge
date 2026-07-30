@@ -16,47 +16,58 @@ def _analyse_section(list1, list2):
                "unique_a1": [...], "unique_a2": [...]}
                each pair record in agree/contradict/neutral is {"a1", "a2", "score"}
     """
-    # section present in only one article -> everything there is unique
-    if not list1:
-        return {"agree": [], "contradict": [], "neutral": [], "unique_a1": [], "unique_a2": list(list2)}
-    if not list2:
-        return {"agree": [], "contradict": [], "neutral": [], "unique_a1": list(list1), "unique_a2": []}
+    # list blocks (bulleted content) aren't claims to NLI-compare; separate them out and keep
+    # them as per-edition content. Only prose paragraphs go through the pairing below.
+    paras1 = [r for r in list1 if r.get("kind") != "list"]
+    paras2 = [r for r in list2 if r.get("kind") != "list"]
+    lists1 = [r for r in list1 if r.get("kind") == "list"]
+    lists2 = [r for r in list2 if r.get("kind") == "list"]
 
-    # cross-article cosine similarity matrix (embeds each side's translated text)
-    sim = similarity.similarity_matrix(
-        [r["translated"] for r in list1],
-        [r["translated"] for r in list2]
-    )
-
-    # best counterpart in each direction
-    best_j_for_i = sim.argmax(dim=1) # for each a1 paragraph, index of its best a2 paragraph
-    best_i_for_j = sim.argmax(dim=0) # for each a2 paragraph, index of its best a1 paragraph
-
-    # mutual best matches above the threshold are "candidate" pairs -> NLI relabels each
-    # one as agree (entailment), contradict, or neutral (related but not a shared claim);
-    # everything else stays unique to its article
     agree = []
     contradict = []
     neutral = []
-    matched_i = set()
-    matched_j = set()
-    for i in range(len(list1)):
-        j = int(best_j_for_i[i])
-        if int(best_i_for_j[j]) == i and float(sim[i][j]) >= AGREE_THRESHOLD:
-            matched_i.add(i)
-            matched_j.add(j)
-            pair = {"a1": list1[i], "a2": list2[j], "score": round(float(sim[i][j]), 3)}
-            label = nli.classify_bidirectional(list1[i]["translated"], list2[j]["translated"])
-            if label == "contradiction":
-                contradict.append(pair)
-            elif label == "entailment":
-                agree.append(pair)
-            else:
-                neutral.append(pair)
 
-    # paragraphs that didn't get a mutual match are unique to their article
-    unique_a1 = [list1[i] for i in range(len(list1)) if i not in matched_i]
-    unique_a2 = [list2[j] for j in range(len(list2)) if j not in matched_j]
+    # need paragraphs on BOTH sides to pair anything; otherwise every paragraph is unique
+    if not paras1 or not paras2:
+        unique_a1 = list(paras1)
+        unique_a2 = list(paras2)
+    else:
+        # cross-article cosine similarity matrix (embeds each side's translated text)
+        sim = similarity.similarity_matrix(
+            [r["translated"] for r in paras1],
+            [r["translated"] for r in paras2]
+        )
+
+        # best counterpart in each direction
+        best_j_for_i = sim.argmax(dim=1) # for each a1 paragraph, index of its best a2 paragraph
+        best_i_for_j = sim.argmax(dim=0) # for each a2 paragraph, index of its best a1 paragraph
+
+        # mutual best matches above the threshold are "candidate" pairs -> NLI relabels each
+        # one as agree (entailment), contradict, or neutral (related but not a shared claim);
+        # everything else stays unique to its article
+        matched_i = set()
+        matched_j = set()
+        for i in range(len(paras1)):
+            j = int(best_j_for_i[i])
+            if int(best_i_for_j[j]) == i and float(sim[i][j]) >= AGREE_THRESHOLD:
+                matched_i.add(i)
+                matched_j.add(j)
+                pair = {"a1": paras1[i], "a2": paras2[j], "score": round(float(sim[i][j]), 3)}
+                label = nli.classify_bidirectional(paras1[i]["translated"], paras2[j]["translated"])
+                if label == "contradiction":
+                    contradict.append(pair)
+                elif label == "entailment":
+                    agree.append(pair)
+                else:
+                    neutral.append(pair)
+
+        # paragraphs that didn't get a mutual match are unique to their article
+        unique_a1 = [paras1[i] for i in range(len(paras1)) if i not in matched_i]
+        unique_a2 = [paras2[j] for j in range(len(paras2)) if j not in matched_j]
+
+    # list blocks are per-edition content -> render after the unique paragraphs
+    unique_a1 = unique_a1 + lists1
+    unique_a2 = unique_a2 + lists2
     return {"agree": agree, "contradict": contradict, "neutral": neutral,
             "unique_a1": unique_a1, "unique_a2": unique_a2}
 

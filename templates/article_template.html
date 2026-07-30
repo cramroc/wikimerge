@@ -13,10 +13,21 @@
       <div class="subtitle">Merged and translated via Wikimerge (MVP)</div>
       <hr>
 
-      {# a paragraph record: original subsections are flattened into their parent section
-         (see collect_paragraphs in article.py), so a record may carry the subsection
-         heading it came from (rec.heading) to keep it from reading as unlabeled rambling #}
-      {% macro para(rec) %}<p><span class="lang-tag">[{{ rec.lang }}]</span> {% if rec.heading %}<strong>{{ rec.heading }}:</strong> {% endif %}{{ rec.translated }}</p>{% endmacro %}
+      {# render a list block (either standalone or attached to a paragraph): {ordered, items} #}
+      {# NB: use lst['items'] not lst.items -- the latter resolves to dict.items (a method) in Jinja #}
+      {% macro render_list(lst) %}{% if lst['ordered'] %}<ol>{% else %}<ul>{% endif %}{% for item in lst['items'] %}<li>{{ item }}</li>{% endfor %}{% if lst['ordered'] %}</ol>{% else %}</ul>{% endif %}{% endmacro %}
+
+      {# a block record: original subsections are flattened into their parent section (see
+         collect_blocks in article.py), so a record may carry the subsection heading it came
+         from (rec.heading). A record is either a paragraph (rec.translated, optionally with an
+         attached rec.list) or a standalone list (rec.kind == 'list', rec.items). #}
+      {% macro para(rec) %}
+      {%- if rec.kind == 'list' -%}
+      <p><span class="lang-tag">[{{ rec.lang }}]</span>{% if rec.heading %} <strong>{{ rec.heading }}:</strong>{% endif %}</p>{{ render_list(rec) }}
+      {%- else -%}
+      <p><span class="lang-tag">[{{ rec.lang }}]</span> {% if rec.heading %}<strong>{{ rec.heading }}:</strong> {% endif %}{{ rec.translated }}</p>{% if rec.list %}{{ render_list(rec.list) }}{% endif %}
+      {%- endif -%}
+      {% endmacro %}
 
       {# analysis is an ordered dict: section_title -> {agree, contradict, neutral, unique_a1, unique_a2} #}
       {% for section_title, info in analysis.items() %}
