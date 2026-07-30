@@ -37,8 +37,11 @@ def resolve_output_path(outfile):
     # a relative path is sandboxed to its bare filename inside OUTPUT_DIR (drop any dirs)
     return os.path.join(OUTPUT_DIR, os.path.basename(outfile))
 
-# function: render_html(title, analysis, outfile, lang1="", lang2="") -> None
-def render_html(title, analysis, outfile, lang1="", lang2=""):
+# function: render_to_string(title, analysis, css_href, lang1="", lang2="") -> str
+# Pure render: turns the analysis into a full HTML string. The caller supplies css_href
+# (a relative path for the on-disk CLI output, or a URL like "/static/..." for the web app).
+# No path handling, no disk I/O.
+def render_to_string(title, analysis, css_href, lang1="", lang2=""):
     # prepare jinja environment
     env = Environment(
         loader=FileSystemLoader(TEMPLATES_DIR),
@@ -48,6 +51,19 @@ def render_html(title, analysis, outfile, lang1="", lang2=""):
     # load template file
     template = env.get_template("article_template.html")
 
+    # render html and return it as a string
+    return template.render(
+        title=title,
+        analysis=analysis,
+        css_href=css_href,
+        lang1=lang1,
+        lang2=lang2
+    )
+
+# function: render_html(title, analysis, outfile, lang1="", lang2="") -> None
+# Thin file-writing wrapper: confines the output path, computes the CSS path relative to
+# that file, renders via render_to_string, and writes the result to disk.
+def render_html(title, analysis, outfile, lang1="", lang2=""):
     # force output into OUTPUT_DIR unless absolute path provided
     outfile = resolve_output_path(outfile)
     os.makedirs(os.path.dirname(outfile) or ".", exist_ok=True)
@@ -59,14 +75,8 @@ def render_html(title, analysis, outfile, lang1="", lang2=""):
     )
 
     # render html
-    html = template.render(
-        title=title,
-        analysis=analysis,
-        css_href=css_path,
-        lang1=lang1,
-        lang2=lang2
-    )
-    
+    html = render_to_string(title, analysis, css_path, lang1, lang2)
+
     # write to outfile
     with open(outfile, "w", encoding="utf-8") as f:
         f.write(html)
