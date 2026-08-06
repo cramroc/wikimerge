@@ -1,0 +1,31 @@
+# Keep the build context small and, above all, keep the DeepL key out of the image.
+# The key is supplied at runtime as an env var by the host, never baked in.
+.env
+
+# ---- VCS / local tooling ----
+.git
+.github
+.gitignore
+.venv/
+.vscode/
+.claude/
+.pytest_cache/
+DEPLOY_STEPS.md
+
+# ---- Python bytecode ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.log
+
+# ---- Local-only artefacts ----
+# cache/ and output/ are regenerated at runtime; the committed example pages under
+# static/examples/ are NOT ignored -- they are the demo and must ship in the image.
+cache/
+output/
+
+# ---- Not needed to serve the app ----
+tests/
+requirements-dev.txt
+Dockerfile
+.dockerignore
