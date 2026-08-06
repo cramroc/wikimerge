@@ -1,11 +1,17 @@
 import os
 import html
+import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+import src.nli as nli
+import src.similarity as similarity
 from src.pipeline import run_pipeline_to_html
+
+log = logging.getLogger("wikimerge")
 
 # paths (absolute, so the app works regardless of the process's working directory)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -37,7 +43,23 @@ EXAMPLES = [
     },
 ]
 
-app = FastAPI(title="WikiMerge")
+# Warmup: both models are lazy singletons (src/similarity.py, src/nli.py), so without
+# this the first /merge request pays their load cost on top of its own work. The weights
+# are baked into the image at build time, so this is a disk read, not a download.
+# Deliberately non-fatal: the pre-rendered example pages need no models at all, and the
+# site staying up matters more than a warm cache. A failure here just falls back to lazy.
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        similarity.get_model()
+        nli.get_model()
+        log.info("warmup: embedding + NLI models loaded")
+    except Exception as e:
+        log.warning("warmup failed, falling back to lazy load: %s", e)
+    yield
+
+
+app = FastAPI(title="WikiMerge", lifespan=lifespan)
 
 # serve the stylesheet (and any future assets) at /static/... so both the form
 # page and the rendered merge output resolve /static/wikipedia-style.css
