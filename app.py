@@ -3,13 +3,16 @@ import html
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Form
+from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 import src.nli as nli
 import src.similarity as similarity
-from src.pipeline import run_pipeline_to_html
+from src.pipeline import run_pipeline_to_html, WEB_MAX_CHARS
 
 log = logging.getLogger("wikimerge")
 
@@ -61,6 +64,40 @@ async def lifespan(app):
 
 app = FastAPI(title="WikiMerge", lifespan=lifespan)
 
+# Rate limiting for /merge, the only route that spends money (DeepL) and CPU. Two
+# ceilings: a per-IP one that stops an impatient refresher, and a service-wide one
+# that bounds total monthly DeepL spend no matter how many IPs show up. Storage is
+# in-process, which is exactly right for the single-worker deployment -- see the
+# Dockerfile CMD. Everything else (GET /, the pre-rendered examples) stays unlimited.
+# get_remote_address reads the client IP, which behind Render's proxy only resolves
+# correctly because uvicorn runs with --proxy-headers --forwarded-allow-ips='*'.
+limiter = Limiter(key_func=get_remote_address)
+app.state.limiter = limiter
+
+PER_IP_LIMIT = os.environ.get("WIKIMERGE_RATE_LIMIT_IP", "3/hour")
+GLOBAL_LIMIT = os.environ.get("WIKIMERGE_RATE_LIMIT_GLOBAL", "40/day")
+
+
+# Constant key = one shared bucket for every visitor. Takes no arguments on purpose:
+# slowapi only hands the request to key funcs whose parameter is literally named
+# "request", so a no-arg function is the unambiguous way to say "not per-client".
+def _global_key():
+    return "global"
+
+
+# slowapi's default response is JSON; serve the same friendly HTML page as other errors.
+@app.exception_handler(RateLimitExceeded)
+async def _rate_limited(request, exc):
+    return HTMLResponse(
+        _error_page(
+            "This demo is rate limited so the free translation quota lasts. "
+            "Try again later, or browse the pre-rendered examples on the home page "
+            "(those are instant and always available)."
+        ),
+        status_code=429,
+    )
+
+
 # serve the stylesheet (and any future assets) at /static/... so both the form
 # page and the rendered merge output resolve /static/wikipedia-style.css
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -92,6 +129,7 @@ FORM_PAGE = """<!doctype html>
                placeholder="Merged Article"></label></p>
       <p><button type="submit">Merge</button></p>
     </form>
+    <!--LIVE-NOTE-->
     <!--EXAMPLES-->
   </main>
 </body>
@@ -122,6 +160,20 @@ def _error_page(message):
 """ % safe
 
 
+# honest warning under the form: a live run is slow, size-capped and rate limited.
+# Better to say so up front than to let someone stare at a spinner for two minutes.
+def _live_note_html():
+    return (
+        '    <p style="font-size:0.9em; color:#54595d;">'
+        'Heads up: a live merge translates and compares both articles from scratch, '
+        'so it takes <strong>30&ndash;120 seconds</strong> and may time out. Pairs above '
+        '%s characters of text are rejected, and this form is rate limited (%s per '
+        'visitor) to protect the free translation quota. The examples below are '
+        'pre-rendered and load instantly.</p>'
+        % (format(WEB_MAX_CHARS, ","), html.escape(PER_IP_LIMIT))
+    )
+
+
 # build the "example merges" section injected into the form page
 def _examples_html():
     if not EXAMPLES:
@@ -140,11 +192,23 @@ def _examples_html():
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return FORM_PAGE.replace("<!--EXAMPLES-->", _examples_html())
+    return (FORM_PAGE
+            .replace("<!--LIVE-NOTE-->", _live_note_html())
+            .replace("<!--EXAMPLES-->", _examples_html()))
 
 
+# sync def on purpose: run_pipeline_to_html blocks for 30-120s, and FastAPI runs sync
+# handlers in a threadpool, so a slow merge doesn't stall the event loop (or the
+# instant example pages) for everyone else.
 @app.post("/merge", response_class=HTMLResponse)
-def merge(url1: str = Form(...), url2: str = Form(...), title_out: str = Form(...)):
+@limiter.limit(GLOBAL_LIMIT, key_func=_global_key)
+@limiter.limit(PER_IP_LIMIT)
+def merge(
+    request: Request,
+    url1: str = Form(...),
+    url2: str = Form(...),
+    title_out: str = Form(...),
+):
     config = {
         "url1": url1.strip(),
         "url2": url2.strip(),

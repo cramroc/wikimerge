@@ -67,6 +67,23 @@ def parse_blocks(html):
                 blocks.append({"kind": "list", "ordered": ordered, "items": items})
     return blocks
 
+# function: article_char_count(article: dict) -> int
+# Total characters of translatable text in a fetched article: paragraph prose, the items
+# of a list attached to a paragraph, and standalone list items. This is what a translation
+# run would actually be billed for, so it is the honest number to size-check against.
+def article_char_count(article):
+    total = 0
+    for blocks in article.values():
+        for b in blocks:
+            if b.get("kind") == "para":
+                total += len(b.get("text", ""))
+                attached = b.get("list")
+                if attached:
+                    total += sum(len(i) for i in attached.get("items", []))
+            else:  # list block
+                total += sum(len(i) for i in b.get("items", []))
+    return total
+
 # function: url_check(url: str) -> None
 def url_check(url):
     # check url is a string and looks like url

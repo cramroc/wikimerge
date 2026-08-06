@@ -1,5 +1,6 @@
+import os
 
-from src.article import get_article, url_to_title, url_to_lang
+from src.article import get_article, url_to_title, url_to_lang, article_char_count
 from src.translate import translate_article, DeepLTranslator
 from src.analysis import analyze_articles
 from src.render import render_html, render_to_string
@@ -8,10 +9,20 @@ from src.render import render_html, render_to_string
 # web entry point; the CLI entry point uses render_html's own relative path instead.
 WEB_CSS_HREF = "/static/wikipedia-style.css"
 
-# function: _build_analysis(config: dict) -> (analysis, lang1, lang2)
+# Size ceiling for the public web path, in translatable characters across BOTH articles.
+# Two reasons to cap: DeepL's free tier is 500k characters/month, and the NLI stage
+# compares paragraphs pairwise, so runtime grows quadratically with article size.
+# 50k clears every committed example (the largest, axolotl ES+EN, is ~45k) while
+# rejecting a giant like en:France (~91k on its own). Tune per deploy via the env var;
+# the CLI path passes no limit at all, so local runs stay uncapped.
+WEB_MAX_CHARS = int(os.environ.get("WIKIMERGE_MAX_CHARS", "50000"))
+
+# function: _build_analysis(config: dict, max_chars: int|None) -> (analysis, lang1, lang2)
 # Shared core for both entry points: fetch -> translate -> analyze. Returns the
 # analysis plus the two language codes (needed by the renderers). No rendering, no I/O.
-def _build_analysis(config):
+# max_chars, when set, rejects oversized pairs AFTER fetching (free, Wikipedia) but
+# BEFORE translating (billed, DeepL) -- so an over-limit request costs nothing.
+def _build_analysis(config, max_chars=None):
     # parse title and language from url
     title1 = url_to_title(config["url1"])
     lang1 = url_to_lang(config["url1"])
@@ -21,6 +32,16 @@ def _build_analysis(config):
     # fetch raw articles
     a1_orig = get_article(lang1, title1)
     a2_orig = get_article(lang2, title2)
+
+    # size gate (web only) -- checked here so we bail before spending any DeepL quota
+    if max_chars:
+        total = article_char_count(a1_orig) + article_char_count(a2_orig)
+        if total > max_chars:
+            raise ValueError(
+                "That pair is too big for the hosted demo: %d characters of text, "
+                "limit %d. Pick a shorter pair, or run the CLI locally where there "
+                "is no limit." % (total, max_chars)
+            )
 
     # translator
     translator = DeepLTranslator()
@@ -71,7 +92,7 @@ def run_pipeline_to_html(config):
         url2
         title_out
     """
-    analysis, lang1, lang2 = _build_analysis(config)
+    analysis, lang1, lang2 = _build_analysis(config, max_chars=WEB_MAX_CHARS)
 
     # render and return the HTML string; css served at the web static path
     return render_to_string(config["title_out"], analysis, WEB_CSS_HREF, lang1, lang2)
