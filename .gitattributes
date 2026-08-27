@@ -1,0 +1,14 @@
+# Normalize all text files to LF in the repo and on checkout.
+# Windows editors were saving CRLF while the committed blobs are LF, so `git status`
+# flagged every file as modified with no real change. `text=auto eol=lf` makes git
+# treat/store them as LF everywhere, killing that phantom diff.
+* text=auto eol=lf
+
+# Never touch binaries (defensive — README screenshots are coming).
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.webp binary
+*.pdf  binary
